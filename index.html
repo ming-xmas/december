@@ -1079,9 +1079,8 @@
   requestAnimationFrame(render);
 
   /* ================= 背景音乐：整首循环、没有开关 ================= */
-  var audioCtx = null, musicBuf = null, musicOn = false, musicWant = false, musicEl = null;
-  var musicNext = 0, musicTimer = null;
-  var MUSIC_XF = 0.8;                        // 首尾交叉淡化 0.8 秒，衔接听不出断点
+  // 音频文件本身已经做好首尾交叉淡化（结尾 3 秒叠进开头），所以直接 loop 就是无缝的
+  var audioCtx = null, musicBuf = null, musicOn = false, musicWant = false, musicEl = null, musicNode = null;
 
   function musicFallback() {                 // 解码失败时退回 <audio loop>（一样没有开关）
     if (musicOn) return;
@@ -1100,37 +1099,17 @@
     } catch (e) {}
   }
 
-  // 每一段都是「整首 + 开头淡入 + 结尾淡出」，相邻两段重叠 1.6 秒首尾相接
-  function musicSeg(at) {
-    if (!musicBuf || !audioCtx) return;
-    var dur = musicBuf.duration;
-    if (at < audioCtx.currentTime + 0.03) at = audioCtx.currentTime + 0.03;
-    try {
-      var node = audioCtx.createBufferSource();
-      node.buffer = musicBuf;
-      var g = audioCtx.createGain();
-      g.gain.setValueAtTime(0.0001, at);
-      g.gain.linearRampToValueAtTime(1, at + MUSIC_XF);
-      g.gain.setValueAtTime(1, at + dur - MUSIC_XF);
-      g.gain.linearRampToValueAtTime(0.0001, at + dur);
-      node.connect(g);
-      g.connect(audioCtx.destination);
-      node.start(at);
-      try { node.stop(at + dur + 0.03); } catch (e) {}
-    } catch (e) { return; }
-    var next = at + dur - MUSIC_XF;
-    musicNext = next;
-    var delay = (next - audioCtx.currentTime - 0.3) * 1000;
-    if (musicTimer) clearTimeout(musicTimer);
-    musicTimer = setTimeout(function () { musicSeg(next); }, Math.max(80, delay));
-  }
-
   function musicStartNode() {
     if (musicOn || !musicBuf || !audioCtx) return;
     try {
+      var node = audioCtx.createBufferSource();   // 采样级循环，接缝没有空隙
+      node.buffer = musicBuf;
+      node.loop = true;
+      node.connect(audioCtx.destination);
+      node.start(audioCtx.currentTime + 0.06);
+      musicNode = node;
       musicOn = true;
-      musicSeg(audioCtx.currentTime + 0.1);
-    } catch (e) { musicOn = false; musicFallback(); }
+    } catch (e) { musicFallback(); }
   }
 
   function musicKick() {
@@ -1145,6 +1124,43 @@
     } catch (e) { musicFallback(); }
   }
 
+  // 整首曲子被切成 6 段存放（手机上小文件更容易加载完整），这里按顺序拼回一整段字节再解码
+  var MUSIC_PARTS = ["p00.mp3", "p01.mp3", "p02.mp3", "p03.mp3", "p04.mp3", "p05.mp3"];
+
+  function musicDecode(ab) {
+    audioCtx.decodeAudioData(ab, function (buf) {
+      musicBuf = buf;
+      musicKick();
+    }, function () { musicFallback(); });
+  }
+
+  function musicLoadParts() {
+    var bufs = [], total = 0, i = 0;
+    function next() {
+      if (i >= MUSIC_PARTS.length) {
+        var out = new Uint8Array(total), off = 0;
+        for (var k = 0; k < bufs.length; k++) { out.set(bufs[k], off); off += bufs[k].length; }
+        musicDecode(out.buffer);
+        return;
+      }
+      fetch(MUSIC_PARTS[i])
+        .then(function (r) { if (!r.ok) throw 0; return r.arrayBuffer(); })
+        .then(function (ab) {
+          bufs.push(new Uint8Array(ab));
+          total += ab.byteLength;
+          i++;
+          next();
+        })
+        .catch(function () {                 // 分段取不到就退回单文件
+          fetch("music.mp3")
+            .then(function (r) { return r.arrayBuffer(); })
+            .then(musicDecode)
+            .catch(function () { musicFallback(); });
+        });
+    }
+    next();
+  }
+
   function musicStart() {
     musicWant = true;
     var AC = window.AudioContext || window.webkitAudioContext;
@@ -1152,15 +1168,7 @@
     if (!audioCtx) {
       try { audioCtx = new AC(); } catch (e) { musicFallback(); return; }
       try { audioCtx.resume(); } catch (e) {}
-      fetch("music.mp3")
-        .then(function (r) { return r.arrayBuffer(); })
-        .then(function (ab) {
-          audioCtx.decodeAudioData(ab, function (buf) {
-            musicBuf = buf;
-            musicKick();
-          }, function () { musicFallback(); });
-        })
-        .catch(function () { musicFallback(); });
+      musicLoadParts();
     }
     musicKick();
   }
@@ -1172,10 +1180,6 @@
   window.addEventListener("visibilitychange", function () {
     if (document.hidden || !musicWant) return;
     musicKick();
-    // 回到前台时如果调度链已经断了，立刻补一段接上
-    if (musicOn && audioCtx && (!musicNext || musicNext - audioCtx.currentTime < 0.15)) {
-      musicSeg(audioCtx.currentTime + 0.1);
-    }
   });
   try { musicStart(); } catch (e) {}
 
