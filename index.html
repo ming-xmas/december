@@ -431,6 +431,66 @@
   }
   var orbitPhase = 0;
 
+  /* ================= 圣诞元素：彩色挂饰球 / 树上星点 / 树脚礼物 ================= */
+  // 一颗圆点的快速填充（带 z 遮挡），重复被彩球、星点、礼物共用
+  function putDisc(sx, sy, rad, zval, col) {
+    var r = rad | 0;
+    if (r < 1) r = 1;
+    var rn = r * r + r;
+    for (var dy = -r; dy <= r; dy++) {
+      var yy = sy + dy;
+      if (yy < 0 || yy >= H) continue;
+      var row = yy * W, dy2 = dy * dy;
+      for (var dx = -r; dx <= r; dx++) {
+        if (dx * dx + dy2 > rn) continue;
+        var xx = sx + dx;
+        if (xx < 0 || xx >= W) continue;
+        var idx = row + xx;
+        if (zbuf[idx] > zval) { zbuf[idx] = zval; pixels[idx] = col; }
+      }
+    }
+  }
+
+  var BAUB_N = 82;
+  var BAUB = new Float32Array(BAUB_N * 3);
+  var BAUB_CORE = new Uint32Array(BAUB_N);
+  var BAUB_HALO = new Uint32Array(BAUB_N);
+  var BAUB_S = new Float32Array(BAUB_N);
+  var BAUB_P = new Float32Array(BAUB_N);
+  var PAL_CORE = [pack(255, 206, 96), pack(238, 34, 58), pack(255, 255, 255), pack(240, 62, 132), pack(158, 78, 222)];
+  var PAL_HALO = [pack(255, 176, 74), pack(220, 26, 48), pack(236, 236, 246), pack(226, 52, 118), pack(142, 66, 208)];
+  for (var bj0 = 0; bj0 < BAUB_N; bj0++) {
+    var bh = 1 - Math.pow(Math.random(), 0.42);        // 下宽上窄，按面积铺开，底部不会空
+    var ba = Math.random() * TAU;
+    var br = treeRadius(bh) * (0.97 + Math.random() * 0.08);
+    BAUB[bj0 * 3] = Math.cos(ba) * br;
+    BAUB[bj0 * 3 + 1] = TREE_HEIGHT * bh + 0.2;
+    BAUB[bj0 * 3 + 2] = Math.sin(ba) * br;
+    var bpi = Math.floor(Math.random() * PAL_CORE.length);
+    BAUB_CORE[bj0] = PAL_CORE[bpi];
+    BAUB_HALO[bj0] = PAL_HALO[bpi];
+    BAUB_S[bj0] = 2.5 + Math.random() * 1.2;
+    BAUB_P[bj0] = Math.random() * TAU;
+  }
+
+  // 树身上细碎的闪烁星点
+  var SPK_N = 150;
+  var SPK = new Float32Array(SPK_N * 3);
+  var SPK_P = new Float32Array(SPK_N);
+  var SPK_V = new Float32Array(SPK_N);
+  for (var si0 = 0; si0 < SPK_N; si0++) {
+    var sh = 0.04 + Math.random() * 0.9;
+    var sa0 = Math.random() * TAU;
+    var sr = treeRadius(sh) * (0.9 + Math.random() * 0.14);
+    SPK[si0 * 3] = Math.cos(sa0) * sr;
+    SPK[si0 * 3 + 1] = TREE_HEIGHT * sh + 0.2;
+    SPK[si0 * 3 + 2] = Math.sin(sa0) * sr;
+    SPK_P[si0] = Math.random() * TAU;
+    SPK_V[si0] = 1.4 + Math.random() * 1.8;
+  }
+
+  var GIFT_N = 0;
+
   /* ================= 前景雪花 ================= */
   var snowSprite = (function () {
     var s = 128;
@@ -686,6 +746,50 @@
         }
       }
     }
+
+    // 圣诞彩球挂饰：一圈柔光 + 一颗亮芯，慢慢呼吸
+    var tw = now * 0.001;
+    for (var bj = 0; bj < BAUB_N; bj++) {
+      var bx = BAUB[bj * 3], by = BAUB[bj * 3 + 1], bz = BAUB[bj * 3 + 2];
+      var bxz = bx * cosA - bz * sinA;
+      var bzz = bx * sinA + bz * cosA;
+      var byp = by * cosP - bzz * sinP - CAM_HEIGHT;
+      var bzp = by * sinP + bzz * cosP + camDist;
+      if (bzp <= 0.1) continue;
+      var bf = FOCAL / bzp;
+      var bsx = (halfW + bxz * bf) | 0;
+      var bsy = (halfH - byp * bf) | 0;
+      if (bsx < -24 || bsx > W + 24 || bsy < -24 || bsy > H + 24) continue;
+      var zsb = CAM_DIST / camDist;
+      if (zsb > 2.6) zsb = 2.6;
+      var bsz = (3.7 - bzp * 0.135) * sizeScale * Math.pow(zsb, 0.45) * BAUB_S[bj];
+      bsz *= 0.9 + 0.1 * Math.sin(tw * 1.6 + BAUB_P[bj]);
+      if (bsz < 3) bsz = 3;
+      putDisc(bsx, bsy, bsz * 1.32, bzp + 0.22, BAUB_HALO[bj]);   // 外圈暖光
+      putDisc(bsx, bsy, bsz * 0.86, bzp, BAUB_CORE[bj]);          // 灯芯
+      putDisc(bsx - (bsz * 0.2 | 0), bsy - (bsz * 0.22 | 0), bsz * 0.26, bzp - 0.02, pack(255, 255, 255));
+    }
+
+    // 树身细碎星点：一亮一暗地闪
+    for (var sj = 0; sj < SPK_N; sj++) {
+      var kx = SPK[sj * 3], ky = SPK[sj * 3 + 1], kz = SPK[sj * 3 + 2];
+      var kxz = kx * cosA - kz * sinA;
+      var kzz = kx * sinA + kz * cosA;
+      var kyp = ky * cosP - kzz * sinP - CAM_HEIGHT;
+      var kzp = ky * sinP + kzz * cosP + camDist;
+      if (kzp <= 0.1) continue;
+      var kf = FOCAL / kzp;
+      var ksx = (halfW + kxz * kf) | 0;
+      var ksy = (halfH - kyp * kf) | 0;
+      if (ksx < -3 || ksx > W + 3 || ksy < -3 || ksy > H + 3) continue;
+      var bri = 0.5 + 0.5 * Math.sin(tw * SPK_V[sj] + SPK_P[sj]);
+      bri = bri * bri;
+      var kc = bri > 0.55 ? pack(255, 255, 255)
+             : (bri > 0.22 ? pack(246, 214, 236) : pack(176, 130, 172));
+      putDisc(ksx, ksy, 1 + bri * 1.2, kzp - 0.02, kc);
+    }
+
+    // 树脚的礼物盒已经去掉，这里留空（GIFT_N = 0，循环不执行）
 
     ctx.putImageData(frameImg, 0, 0);
     drawSnow();
